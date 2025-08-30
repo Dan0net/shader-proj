@@ -1,4 +1,6 @@
-import React, { useRef, useEffect, useState } from 'react';
+import React, { useRef, useEffect, useCallback } from 'react';
+import { acquireWithEvict, release, withSize, touch, type PooledItem } from '../lib/webglPool';
+import { renderThumbnail, type UniformValues } from '../lib/thumbnailRenderer';
 
 interface ShaderPreviewProps {
   fragmentShader: string;
@@ -13,17 +15,22 @@ interface ShaderPreviewProps {
 }
 
 export default function ShaderPreview({ fragmentShader, isHovered, className = '', uniformValues }: ShaderPreviewProps) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const glRef = useRef<WebGL2RenderingContext | null>(null);
+  const THUMB_SIZE = 512; // px
+  const RENDER_SIZE = 1024; // px for hover animation backing store
+  const containerRef = useRef<HTMLDivElement>(null);
+  const pooledRef = useRef<PooledItem | null>(null);
   const programRef = useRef<WebGLProgram | null>(null);
-  const animationFrameRef = useRef<number>();
-  const shaderTimeRef = useRef<number>(1.0);
+  const bufferRef = useRef<WebGLBuffer | null>(null);
   const vaoRef = useRef<WebGLVertexArrayObject | null>(null);
-  const [isInitialized, setIsInitialized] = useState(false);
-  const mouseRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const animationFrameRef = useRef<number>();
+  const shaderTimeRef = useRef<number>(0.0);
+  const lastFrameRef = useRef<number>(0);
   const animationSpeedRef = useRef<number>(0.0);
-  const lastFrameTimeRef = useRef<number>(1000);
-  const isFirstFrameRef = useRef<boolean>(true);
+  const mouseRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const thumbUrlRef = useRef<string | null>(null);
+  const [, force] = React.useReducer((x) => x + 1, 0);
+  const isHoveredRef = useRef<boolean>(false);
+  const evictedRef = useRef<boolean>(false);
 
   const vertexShaderSource = `#version 300 es
     in vec4 a_position;
@@ -63,40 +70,52 @@ export default function ShaderPreview({ fragmentShader, isHovered, className = '
     return program;
   };
 
-  const initWebGL = () => {
-    const canvas = canvasRef.current;
-    if (!canvas) return null;
-
-    const gl = canvas.getContext('webgl2', { 
-      antialias: false,
-      alpha: false,
-      preserveDrawingBuffer: false
+  const attachPooledCanvas = () => {
+    if (!containerRef.current) return null;
+    if (pooledRef.current) return pooledRef.current;
+    const pooled = acquireWithEvict({
+      onEvict: (item) => {
+        // Another preview needs this context now — stop immediately without releasing to pool.
+        evictedRef.current = true;
+        // Stop RAF
+        if (animationFrameRef.current) {
+          cancelAnimationFrame(animationFrameRef.current);
+          animationFrameRef.current = undefined;
+        }
+        // Delete GL resources bound to this program
+        try {
+          if (programRef.current) {
+            item.gl.deleteProgram(programRef.current);
+            programRef.current = null;
+          }
+          if (vaoRef.current) {
+            item.gl.deleteVertexArray(vaoRef.current);
+            vaoRef.current = null;
+          }
+          if (bufferRef.current) {
+            item.gl.deleteBuffer(bufferRef.current);
+            bufferRef.current = null;
+          }
+        } catch {
+          // ignore
+        }
+        // Clear our reference to the pooled item; the pool will detach and reassign it.
+        pooledRef.current = null;
+        lastFrameRef.current = 0;
+        animationSpeedRef.current = 0;
+      },
     });
-    
-    if (!gl) return null;
-
-    glRef.current = gl;
-
-    // Create VAO
-    const vao = gl.createVertexArray();
-    if (!vao) return null;
-    
-    vaoRef.current = vao;
-    gl.bindVertexArray(vao);
-
-    // Create buffer for fullscreen quad
-    const buffer = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
-      -1, -1,  1, -1,  -1,  1,
-      -1,  1,   1, -1,   1,  1
-    ]), gl.STATIC_DRAW);
-
-    return gl;
+    if (!pooled) return null;
+    // Place pooled canvas into our container
+  containerRef.current.appendChild(pooled.canvas);
+  pooledRef.current = pooled;
+  evictedRef.current = false;
+    return pooled;
   };
 
-  const compileShader = () => {
-    const gl = glRef.current;
+  const compileShader = useCallback(() => {
+  const pooled = pooledRef.current;
+  const gl = pooled?.gl || null;
     if (!gl) return;
 
     try {
@@ -159,7 +178,7 @@ out vec4 fragColor;
           : (hasMainFunction ? shaderPrefix + fragmentShader : shaderPrefix + fragmentShader);
       }
 
-      const vertexShader = createShader(gl, gl.VERTEX_SHADER, vertexShaderSource);
+  const vertexShader = createShader(gl, gl.VERTEX_SHADER, vertexShaderSource);
       const fragmentShaderObj = createShader(gl, gl.FRAGMENT_SHADER, finalShader);
       
       if (!vertexShader || !fragmentShaderObj) return;
@@ -174,42 +193,53 @@ out vec4 fragColor;
       programRef.current = program;
       gl.useProgram(program);
 
-      gl.bindVertexArray(vaoRef.current);
+      // Setup geometry (VAO + buffer) once per program
+      const vao = gl.createVertexArray();
+      if (!vao) return;
+      vaoRef.current = vao;
+      gl.bindVertexArray(vao);
+      const buffer = gl.createBuffer();
+      if (!buffer) return;
+      bufferRef.current = buffer;
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([
+        -1, -1,  1, -1,  -1,  1,
+        -1,  1,   1, -1,   1,  1
+      ]), gl.STATIC_DRAW);
       const positionLocation = gl.getAttribLocation(program, 'a_position');
       if (positionLocation >= 0) {
         gl.enableVertexAttribArray(positionLocation);
         gl.vertexAttribPointer(positionLocation, 2, gl.FLOAT, false, 0, 0);
       }
-
-      setIsInitialized(true);
       
     } catch (error) {
       console.error('Shader compilation failed:', error);
     }
-  };
+  }, [fragmentShader, vertexShaderSource]);
 
-  const render = (time: number) => {
-    const gl = glRef.current;
+  const render = useCallback((time: number) => {
+    const pooled = pooledRef.current;
+    const gl = pooled?.gl || null;
     const program = programRef.current;
-    const canvas = canvasRef.current;
+    const canvas = pooled?.canvas || null;
 
     if (!gl || !program || !canvas) return;
 
+  // Keep this context "recent" in the pool while active
+  if (pooled) touch(pooled);
+
     // Initialize timing on first frame
-    if (isFirstFrameRef.current) {
-      lastFrameTimeRef.current = time;
-      isFirstFrameRef.current = false;
-      animationFrameRef.current = requestAnimationFrame(render);
-      return;
+    if (lastFrameRef.current === 0) {
+      lastFrameRef.current = time;
     }
 
     // Calculate delta time in seconds
-    const deltaTime = (time - lastFrameTimeRef.current) / 1000;
-    lastFrameTimeRef.current = time;
+    const deltaTime = Math.max(0, (time - lastFrameRef.current) / 1000);
+    lastFrameRef.current = time;
 
     // Smooth easing for animation speed
-    const easeSpeed = 4.0; // Higher = faster easing (4.0 = ~500ms for 95% completion)
-    const targetAnimationSpeed = isHovered ? 1.0 : 0.0;
+  const easeSpeed = 4.0; // Higher = faster easing (4.0 = ~500ms for 95% completion)
+  const targetAnimationSpeed = isHoveredRef.current ? 1.0 : 0.0;
     
     // Exponential easing with proper clamping
     const speedDiff = targetAnimationSpeed - animationSpeedRef.current;
@@ -219,20 +249,13 @@ out vec4 fragColor;
     // Update shader time based on animation speed
     shaderTimeRef.current += animationSpeedRef.current * deltaTime;
 
-    // Set canvas size
-    const rect = canvas.getBoundingClientRect();
-    const displayWidth = Math.floor(rect.width);
-    const displayHeight = Math.floor(rect.height);
-
-    // Render at double resolution for better quality
-    const renderWidth = displayWidth * 2;
-    const renderHeight = displayHeight * 2;
-
-    if (canvas.width !== renderWidth || canvas.height !== renderHeight) {
-      canvas.width = renderWidth;
-      canvas.height = renderHeight;
-      // canvas.style.width = `${displayWidth}px`;
-      // canvas.style.height = `${displayHeight}px`;
+  // Set canvas size to container client rect
+  const parent = containerRef.current;
+  if (!parent) return;
+  const renderWidth = RENDER_SIZE;
+  const renderHeight = RENDER_SIZE;
+    if (pooled) {
+      withSize(pooled, renderWidth, renderHeight);
     }
 
     gl.viewport(0, 0, renderWidth, renderHeight);
@@ -312,62 +335,141 @@ out vec4 fragColor;
     gl.drawArrays(gl.TRIANGLES, 0, 6);
 
     // Continue animation loop
-    if (isHovered || animationSpeedRef.current > 0.001) {
+  if (isHoveredRef.current || animationSpeedRef.current > 0.001) {
       animationFrameRef.current = requestAnimationFrame(render);
     } else {
       // Animation has stopped
       animationFrameRef.current = undefined;
+      // Render a fresh thumbnail using the shared offscreen context at the final time
+      (async () => {
+        try {
+          const parent = containerRef.current;
+          if (parent) {
+            const url = await renderThumbnail({
+              fragmentShader,
+              uniforms: uniformValues as UniformValues,
+              width: THUMB_SIZE,
+              height: THUMB_SIZE,
+              time: shaderTimeRef.current,
+            });
+            if (thumbUrlRef.current) URL.revokeObjectURL(thumbUrlRef.current);
+            thumbUrlRef.current = url;
+            force();
+          }
+    } catch {
+          // ignore
+        } finally {
+          // Release pooled canvas/context unless we were evicted mid-flight
+          stopRendering(!evictedRef.current ? true : false);
+        }
+      })();
     }
+  }, [uniformValues, fragmentShader]);
+
+  // Keep a ref of hover state for the render loop
+  useEffect(() => {
+    isHoveredRef.current = isHovered;
+  }, [isHovered]);
+  const stopRendering = (releaseToPool: boolean) => {
+    const pooled = pooledRef.current;
+    if (animationFrameRef.current) {
+      cancelAnimationFrame(animationFrameRef.current);
+      animationFrameRef.current = undefined;
+    }
+    if (pooled && programRef.current) {
+      const gl = pooled.gl;
+      gl.deleteProgram(programRef.current);
+      programRef.current = null;
+    }
+    if (pooled && vaoRef.current) {
+      pooled.gl.deleteVertexArray(vaoRef.current);
+      vaoRef.current = null;
+    }
+    if (pooled && bufferRef.current) {
+      pooled.gl.deleteBuffer(bufferRef.current);
+      bufferRef.current = null;
+    }
+    if (pooled) {
+      if (releaseToPool) {
+        release(pooled);
+      }
+      pooledRef.current = null;
+    }
+    lastFrameRef.current = 0;
+    animationSpeedRef.current = 0;
+  evictedRef.current = false;
   };
 
-  // Initialize WebGL
+  // Start/stop on hover: do NOT cancel on hover-out; let render() ease to stop and then swap thumbnail
   useEffect(() => {
-    initWebGL();
-  }, []);
-
-  // Compile shader when it changes
-  useEffect(() => {
-    if (glRef.current) {
+    if (isHovered) {
+      const pooled = attachPooledCanvas();
+      if (!pooled) return;
       compileShader();
-    }
-  }, [fragmentShader]);
-
-  // Control animation based on hover state
-  useEffect(() => {
-    if (isInitialized && programRef.current && !animationFrameRef.current) {
-      // Only start animation if not already running
-      isFirstFrameRef.current = true;
-      if (animationFrameRef.current) {
-        cancelAnimationFrame(animationFrameRef.current);
+      if (!animationFrameRef.current) {
+        animationFrameRef.current = requestAnimationFrame(render);
       }
-      animationFrameRef.current = requestAnimationFrame(render);
+    } else {
+      // Not hovered: ensure a RAF exists to drive the ease-out if we have a program
+      if (!animationFrameRef.current && pooledRef.current && programRef.current) {
+        animationFrameRef.current = requestAnimationFrame(render);
+      }
     }
+  }, [isHovered, fragmentShader, compileShader, render]);
 
+  // Cleanup on unmount only
+  useEffect(() => {
     return () => {
       if (animationFrameRef.current) {
         cancelAnimationFrame(animationFrameRef.current);
         animationFrameRef.current = undefined;
       }
+  stopRendering(true);
     };
-  }, [isHovered, isInitialized]);
+  }, []);
+
+  // Pre-render a static thumbnail once the tile mounts, and whenever shader/uniforms change
+  useEffect(() => {
+    let cancelled = false;
+    renderThumbnail({ fragmentShader, uniforms: uniformValues as UniformValues, width: THUMB_SIZE, height: THUMB_SIZE, time: 0 })
+      .then((url) => {
+        if (cancelled) return;
+        if (thumbUrlRef.current) URL.revokeObjectURL(thumbUrlRef.current);
+        thumbUrlRef.current = url;
+        force();
+      })
+      .catch(() => {
+        // ignore, will keep placeholder
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [fragmentShader, uniformValues]);
 
   // Handle mouse movement
-  const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-
-    const rect = canvas.getBoundingClientRect();
-    const x = ((e.clientX - rect.left) / rect.width) * canvas.width;
-    const y = canvas.height - ((e.clientY - rect.top) / rect.height) * canvas.height; // Flip Y coordinate
-    
+  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    const parent = containerRef.current;
+    const pooled = pooledRef.current;
+    if (!parent || !pooled) return;
+    const rect = parent.getBoundingClientRect();
+    const x = ((e.clientX - rect.left) / rect.width) * pooled.canvas.width;
+    const y = pooled.canvas.height - ((e.clientY - rect.top) / rect.height) * pooled.canvas.height;
     mouseRef.current = { x, y };
   };
 
   return (
-    <canvas
-      ref={canvasRef}
-      className={`w-full h-full ${className}`}
-      onMouseMove={handleMouseMove}
-    />
+    <div ref={containerRef} className={`relative w-full h-full ${className}`} onMouseMove={handleMouseMove}>
+      {/* Static thumbnail underlay */}
+      <img
+        className="absolute inset-0 w-full h-full object-cover"
+        src={thumbUrlRef.current || ''}
+        alt="shader thumbnail"
+        style={{ display: thumbUrlRef.current ? 'block' : 'none' }}
+        draggable={false}
+      />
+      {/* Fallback placeholder if no thumbnail yet */}
+      {!thumbUrlRef.current && <div className="absolute inset-0 bg-gray-700" />}
+    </div>
   );
 }

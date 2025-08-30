@@ -1,19 +1,29 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { Play, Code, Trash2, User, Zap, Edit3 } from 'lucide-react';
-import { getAllShaders, deleteUserShader } from '../utils/shaderStorage';
+import { Zap, Edit3 } from 'lucide-react';
+import { getAllShaders } from '../utils/shaderStorage';
 import { supabase } from '../lib/supabase';
 import ShaderPreview from './ShaderPreview';
 import AuthDropdown from './AuthDropdown';
 
 export default function Gallery() {
   const [hoveredId, setHoveredId] = useState<string | null>(null);
-  const [userShaders, setUserShaders] = useState<any[]>([]);
-  const [user, setUser] = useState<any>(null);
+  type UniformValue = number | [number, number] | [number, number, number] | [number, number, number, number] | {
+    value: number | [number, number] | [number, number, number] | [number, number, number, number];
+    min?: number; max?: number; step?: number;
+  };
+  type ShaderItem = {
+    id: string;
+    name: string;
+    description?: string;
+    fragmentShader: string;
+    uniformValues?: Record<string, UniformValue>;
+    userDisplayName?: string;
+  };
+  const [userShaders, setUserShaders] = useState<ShaderItem[]>([]);
+  const [user, setUser] = useState<{ user_metadata?: { display_name?: string }; email?: string } | null>(null);
   const [loading, setLoading] = useState(true);
-  const [visibleShaders, setVisibleShaders] = useState<Set<string>>(new Set());
-  const [compiledShaders, setCompiledShaders] = useState<Set<string>>(new Set());
-  const observerRef = useRef<IntersectionObserver | null>(null);
+  // We now render static thumbnails for all previews; no visibility gating
 
   useEffect(() => {
     // Get initial user
@@ -34,81 +44,7 @@ export default function Gallery() {
     return () => subscription.unsubscribe();
   }, []);
 
-  // Set up intersection observer to track visible shaders
-  useEffect(() => {
-    // Clean up existing observer
-    if (observerRef.current) {
-      observerRef.current.disconnect();
-    }
-
-    // Create new observer
-    observerRef.current = new IntersectionObserver(
-      (entries) => {
-        entries.forEach((entry) => {
-          const shaderId = entry.target.getAttribute('data-shader-id');
-          if (!shaderId) return;
-
-          if (entry.isIntersecting) {
-            // Shader is visible, add to visible set
-            setVisibleShaders(prev => new Set([...prev, shaderId]));
-          } else {
-            // Shader is not visible, remove from both sets
-            setVisibleShaders(prev => {
-              const newSet = new Set(prev);
-              newSet.delete(shaderId);
-              return newSet;
-            });
-            setCompiledShaders(prev => {
-              const newSet = new Set(prev);
-              newSet.delete(shaderId);
-              return newSet;
-            });
-          }
-        });
-      },
-      {
-        root: null,
-        rootMargin: '50px',
-        threshold: 0.1
-      }
-    );
-
-    // Observe all shader elements
-    const shaderElements = document.querySelectorAll('[data-shader-id]');
-    shaderElements.forEach(element => {
-      observerRef.current?.observe(element);
-    });
-
-    return () => {
-      if (observerRef.current) {
-        observerRef.current.disconnect();
-      }
-    };
-  }, [userShaders]);
-
-  // Incremental compilation for visible shaders
-  useEffect(() => {
-    const visibleArray = Array.from(visibleShaders);
-    const compiledArray = Array.from(compiledShaders);
-    const toCompile = visibleArray.filter(id => !compiledArray.includes(id));
-    
-    if (toCompile.length === 0) return;
-
-    let currentIndex = 0;
-    const compileNext = () => {
-      if (currentIndex < toCompile.length) {
-        const shaderId = toCompile[currentIndex];
-        setCompiledShaders(prev => new Set([...prev, shaderId]));
-        currentIndex++;
-        
-        // Small delay between compilations
-        setTimeout(compileNext, 50);
-      }
-    };
-
-    // Start compilation with a small delay
-    setTimeout(compileNext, 25);
-  }, [visibleShaders]);
+  // No intersection observer or gated compilation; thumbnails render offscreen per tile
 
   const loadShaders = async () => {
     setLoading(true);
@@ -117,17 +53,7 @@ export default function Gallery() {
     setLoading(false);
   };
 
-  const handleDeleteShader = async (id: string, e: React.MouseEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    
-    if (confirm('Are you sure you want to delete this shader?')) {
-      const success = await deleteUserShader(id);
-      if (success) {
-        await loadShaders();
-      }
-    }
-  };
+  // Delete handler removed in this simplified gallery; edit page handles deletion
 
   const handleSignOut = async () => {
     await supabase.auth.signOut();
@@ -205,24 +131,14 @@ export default function Gallery() {
               onMouseLeave={() => setHoveredId(null)}
             >
               <div className="bg-gray-800 overflow-hidden transition-all duration-300">
-                {/* Preview Canvas */}
+                {/* Preview */}
                 <div className="aspect-square relative overflow-hidden group">
-                  {visibleShaders.has(shader.id) && compiledShaders.has(shader.id) ? (
-                    <ShaderPreview
-                      fragmentShader={shader.fragmentShader}
-                      isHovered={hoveredId === shader.id}
-                      className="w-full h-full"
-                     uniformValues={shader.uniformValues}
-                    />
-                  ) : visibleShaders.has(shader.id) ? (
-                    <div className="w-full h-full bg-gray-700 flex items-center justify-center">
-                      <div className="text-gray-400 text-sm">Compiling...</div>
-                    </div>
-                  ) : (
-                    <div className="w-full h-full bg-gray-700 flex items-center justify-center">
-                      <div className="text-gray-400 text-sm">Loading...</div>
-                    </div>
-                  )}
+                  <ShaderPreview
+                    fragmentShader={shader.fragmentShader}
+                    isHovered={hoveredId === shader.id}
+                    className="w-full h-full"
+                    uniformValues={shader.uniformValues}
+                  />
 
                  
                   {/* Bottom overlay text - shows on hover */}
