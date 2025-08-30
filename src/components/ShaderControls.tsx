@@ -25,51 +25,84 @@ export default function ShaderControls({ controls, onControlsChange, onValueChan
     const vec2UniformRegex = /uniform\s+vec2\s+(\w+)\s*;/g;
     const vec3UniformRegex = /uniform\s+vec3\s+(\w+)\s*;/g;
     const vec4UniformRegex = /uniform\s+vec4\s+(\w+)\s*;/g;
-    const matches = [];
+    type Detected = { name: string; type: 'float' | 'int' | 'vec2' | 'vec3' | 'vec4'; config?: { defaultVal: number; min: number; max: number } };
+    const matches: Detected[] = [];
+
+    // Helper: extract optional config comment near a uniform declaration
+    const extractConfigNear = (source: string, startIdx: number) => {
+      // Try trailing comment on the same line
+      const nlIdx = source.indexOf('\n', startIdx);
+      const lineEnd = nlIdx === -1 ? source.length : nlIdx;
+      const sameLine = source.slice(startIdx, lineEnd);
+      let comment: string | null = null;
+      const slashesIdx = sameLine.indexOf('//');
+      if (slashesIdx !== -1) {
+        comment = sameLine.slice(slashesIdx + 2).trim();
+      } else {
+        // Try the next line if it starts with //
+        const nextNl = nlIdx;
+        if (nextNl !== -1) {
+          const nextNextNl = source.indexOf('\n', nextNl + 1);
+          const nextLine = source.slice(nextNl + 1, nextNextNl === -1 ? source.length : nextNextNl).trim();
+          if (nextLine.startsWith('//')) {
+            comment = nextLine.replace(/^\/\//, '').trim();
+          }
+        }
+      }
+      if (!comment) return undefined;
+      // Parse pattern: Default: X, Range: A to B
+      const m = comment.match(/Default\s*:\s*([-+]?\d*\.?\d+)\s*,\s*Range\s*:\s*([-+]?\d*\.?\d+)\s*(?:to|-)\s*([-+]?\d*\.?\d+)/i);
+      if (!m) return undefined;
+      const def = parseFloat(m[1]);
+      const min = parseFloat(m[2]);
+      const max = parseFloat(m[3]);
+      if ([def, min, max].some(n => Number.isNaN(n))) return undefined;
+      return { defaultVal: def, min, max };
+    };
     let match;
     
     // Find float uniforms
-    while ((match = floatUniformRegex.exec(fragmentShader)) !== null) {
+  while ((match = floatUniformRegex.exec(fragmentShader)) !== null) {
       const uniformName = match[1];
       // Skip built-in uniforms
       if (!['iTime', 'iMouse', 'iResolution'].includes(uniformName)) {
-        matches.push({ name: uniformName, type: 'float' });
+    matches.push({ name: uniformName, type: 'float', config: extractConfigNear(fragmentShader, match.index) });
       }
     }
     
     // Find int uniforms
-    while ((match = intUniformRegex.exec(fragmentShader)) !== null) {
+  while ((match = intUniformRegex.exec(fragmentShader)) !== null) {
       const uniformName = match[1];
       // Skip built-in uniforms
       if (!['iTime', 'iMouse', 'iResolution'].includes(uniformName)) {
-        matches.push({ name: uniformName, type: 'int' });
+    matches.push({ name: uniformName, type: 'int', config: extractConfigNear(fragmentShader, match.index) });
       }
     }
     
     // Find vec2 uniforms
-    while ((match = vec2UniformRegex.exec(fragmentShader)) !== null) {
+  while ((match = vec2UniformRegex.exec(fragmentShader)) !== null) {
       const uniformName = match[1];
       // Skip built-in uniforms
       if (!['iTime', 'iMouse', 'iResolution'].includes(uniformName)) {
-        matches.push({ name: uniformName, type: 'vec2' });
+    matches.push({ name: uniformName, type: 'vec2', config: extractConfigNear(fragmentShader, match.index) });
       }
     }
     
     // Find vec3 uniforms
-    while ((match = vec3UniformRegex.exec(fragmentShader)) !== null) {
+  while ((match = vec3UniformRegex.exec(fragmentShader)) !== null) {
       const uniformName = match[1];
       // Skip built-in uniforms
       if (!['iTime', 'iMouse', 'iResolution'].includes(uniformName)) {
-        matches.push({ name: uniformName, type: 'vec3' });
+    matches.push({ name: uniformName, type: 'vec3', config: extractConfigNear(fragmentShader, match.index) });
       }
     }
     
     // Find vec4 uniforms
-    while ((match = vec4UniformRegex.exec(fragmentShader)) !== null) {
+  while ((match = vec4UniformRegex.exec(fragmentShader)) !== null) {
       const uniformName = match[1];
       // Skip built-in uniforms
       if (!['iTime', 'iMouse', 'iResolution'].includes(uniformName)) {
-        matches.push({ name: uniformName, type: 'vec4' });
+    matches.push({ name: uniformName, type: 'vec4', config: extractConfigNear(fragmentShader, match.index) });
       }
     }
     
@@ -78,15 +111,16 @@ export default function ShaderControls({ controls, onControlsChange, onValueChan
 
   // Auto-detect uniforms when shader code changes
   useEffect(() => {
-    const detectedUniforms = detectUniforms();
+  const detectedUniforms = detectUniforms();
     const detectedUniformNames = new Set(detectedUniforms.map(u => u.name));
     const existingControls = controls.filter(c => detectedUniformNames.has(c.name));
     const existingNames = new Set(existingControls.map(c => c.name));
     
-    const newControls = detectedUniforms
+  const newControls = (detectedUniforms as Array<{ name: string; type: 'float' | 'int' | 'vec2' | 'vec3' | 'vec4'; config?: { defaultVal: number; min: number; max: number } }>)
       .filter(uniform => !existingNames.has(uniform.name))
-  .map(uniform => {
+.map((uniform) => {
         let defaultValue: number | [number, number] | [number, number, number] | [number, number, number, number] = 0.5;
+    const cfg = uniform.config;
         
         // Create default values based on vector type
         switch(uniform.type) {
@@ -105,9 +139,17 @@ export default function ShaderControls({ controls, onControlsChange, onValueChan
             break;
         }
         
-        const min = 0;
-        const max = 1;
+        const min = cfg?.min ?? 0;
+        const max = cfg?.max ?? 1;
         const baseStep = calculateStep(min, max);
+        // If a scalar default is provided, apply to scalar or replicate across components
+        if (typeof cfg?.defaultVal === 'number') {
+          const d = cfg.defaultVal;
+          if (uniform.type === 'vec2') defaultValue = [d, d];
+          else if (uniform.type === 'vec3') defaultValue = [d, d, d];
+          else if (uniform.type === 'vec4') defaultValue = [d, d, d, d];
+          else defaultValue = d;
+        }
         return {
           id: `auto-${Date.now()}-${uniform.name}`,
           name: uniform.name,

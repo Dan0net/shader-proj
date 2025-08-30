@@ -64,6 +64,7 @@ export default function Editor() {
   const [showSaveAsModal, setShowSaveAsModal] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [renderScale, setRenderScale] = useState(2);
+  const [fps, setFps] = useState<number | null>(null);
   const [uniformValues, setUniformValues] = useState<Record<string, number | [number, number] | [number, number, number] | [number, number, number, number]>>({});
   const [controls, setControls] = useState<ShaderControl[]>([]);
   const [panelStates, setPanelStates] = useState({
@@ -771,6 +772,11 @@ export default function Editor() {
           <div className="bg-gray-800 px-4 py-2 border-b border-gray-700 flex items-center justify-between">
             <h2 className="text-white text-sm font-medium">Live Preview</h2>
             <div className="flex items-center space-x-2">
+              {fps !== null && (
+                <span className="text-xs font-mono text-gray-300" title="Frames per second">
+                  {fps} fps
+                </span>
+              )}
               <button
                 onClick={togglePlayback}
                 className="p-1 bg-blue-600 hover:bg-blue-700 text-white rounded transition-colors"
@@ -806,6 +812,7 @@ export default function Editor() {
               renderScale={renderScale}
               uniformValues={uniformValues}
               onError={handleError}
+              onFpsUpdate={setFps}
             />
           </div>
         </div>

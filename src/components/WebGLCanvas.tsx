@@ -6,9 +6,10 @@ interface WebGLCanvasProps {
   renderScale?: number;
   uniformValues?: Record<string, number | [number, number] | [number, number, number] | [number, number, number, number]>;
   onError: (error: string | null) => void;
+  onFpsUpdate?: (fps: number) => void;
 }
 
-export default function WebGLCanvas({ fragmentShader, isPlaying, renderScale = 1, uniformValues = {}, onError }: WebGLCanvasProps) {
+export default function WebGLCanvas({ fragmentShader, isPlaying, renderScale = 1, uniformValues = {}, onError, onFpsUpdate }: WebGLCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const glRef = useRef<WebGL2RenderingContext | null>(null);
   const programRef = useRef<WebGLProgram | null>(null);
@@ -18,6 +19,8 @@ export default function WebGLCanvas({ fragmentShader, isPlaying, renderScale = 1
   const mouseRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const renderRef = useRef<((time: number) => void) | null>(null);
   const uniformTypeCacheRef = useRef<Map<string, string>>(new Map());
+  const fpsFramesRef = useRef<number>(0);
+  const fpsWindowStartRef = useRef<number>(0);
 
   const vertexShaderSource = useMemo(() => `#version 300 es
     in vec4 a_position;
@@ -301,11 +304,24 @@ out vec4 fragColor;
     // Draw
     gl.drawArrays(gl.TRIANGLES, 0, 6);
 
+    // FPS calculation (update roughly every 500ms)
+    fpsFramesRef.current += 1;
+    if (fpsWindowStartRef.current === 0) {
+      fpsWindowStartRef.current = time;
+    }
+    const windowElapsed = time - fpsWindowStartRef.current;
+    if (windowElapsed >= 500) {
+      const fps = (fpsFramesRef.current * 1000) / windowElapsed;
+      onFpsUpdate?.(Math.round(fps));
+      fpsFramesRef.current = 0;
+      fpsWindowStartRef.current = time;
+    }
+
     // Continue animation if playing
     if (isPlaying) {
       animationFrameRef.current = requestAnimationFrame((time) => renderRef.current?.(time));
     }
-  }, [isPlaying, renderScale, uniformValues, fragmentShader]);
+  }, [isPlaying, renderScale, uniformValues, fragmentShader, onFpsUpdate]);
 
   // Update renderRef with the latest renderLogic
   useEffect(() => {
