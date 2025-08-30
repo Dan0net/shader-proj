@@ -3,7 +3,7 @@ import { useParams, Link, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Play, Pause, Save, MessageSquare, Edit3, Check, X, Trash2, Maximize, ChevronDown, ChevronUp } from 'lucide-react';
 import CodeEditor from './CodeEditor';
 import WebGLCanvas from './WebGLCanvas';
-import ShaderControls from './ShaderControls';
+import ShaderControls, { ShaderControl } from './ShaderControls';
 import { shaderGallery } from '../data/shaders';
 import { saveShaderToSupabase, updateUserShader, getShaderById, getUserShaders } from '../utils/shaderStorage';
 import { supabase } from '../lib/supabase';
@@ -64,8 +64,8 @@ export default function Editor() {
   const [showSaveAsModal, setShowSaveAsModal] = useState(false);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [renderScale, setRenderScale] = useState(2);
-  const [uniformValues, setUniformValues] = useState<Record<string, number>>({});
-  const [controls, setControls] = useState<any[]>([]);
+  const [uniformValues, setUniformValues] = useState<Record<string, number | [number, number] | [number, number, number] | [number, number, number, number]>>({});
+  const [controls, setControls] = useState<ShaderControl[]>([]);
   const [panelStates, setPanelStates] = useState({
     controls: true,
     editor: true,
@@ -137,26 +137,68 @@ export default function Editor() {
                 min: 0,
                 max: 1,
                 value: uniformData,
-                step: 0.01
-              };
+                step: 0.01,
+                type: 'float'
+              } as ShaderControl;
             } else {
+              // Cast uniformData to proper type to avoid TypeScript errors
+              const ud = uniformData as {
+                value: number | [number, number] | [number, number, number] | [number, number, number, number];
+                min?: number;
+                max?: number;
+                step?: number;
+                type?: 'float' | 'int' | 'vec2' | 'vec3' | 'vec4';
+              };
+              
+              // Get the type from saved data or infer from value structure
+              let type: 'float' | 'int' | 'vec2' | 'vec3' | 'vec4' = 'float';
+              let defaultValue: number | [number, number] | [number, number, number] | [number, number, number, number] = 0.5;
+              
+              // First check if type is explicitly saved
+              if (ud.type) {
+                type = ud.type;
+              } else if (Array.isArray(ud.value)) {
+                // Otherwise infer from array length
+                switch (ud.value.length) {
+                  case 2:
+                    type = 'vec2';
+                    defaultValue = [0.5, 0.5] as [number, number];
+                    break;
+                  case 3:
+                    type = 'vec3';
+                    defaultValue = [0.5, 0.5, 0.5] as [number, number, number];
+                    break;
+                  case 4:
+                    type = 'vec4';
+                    defaultValue = [0.5, 0.5, 0.5, 0.5] as [number, number, number, number];
+                    break;
+                }
+              }
+              
               return {
                 id: `saved-${Date.now()}-${name}`,
                 name,
-                min: uniformData.min || 0,
-                max: uniformData.max || 1,
-                value: uniformData.value || 0.5,
-                step: uniformData.step || 0.01
-              };
+                min: ud.min || 0,
+                max: ud.max || 1,
+                value: ud.value || defaultValue,
+                step: (type === 'int') ? 1 : (ud.step || 0.01),
+                type
+              } as ShaderControl;
             }
           });
           setControls(savedControls);
           
           // Extract just the values for the WebGL canvas
           const justValues = Object.entries(savedUniformValues).reduce((acc, [name, uniformData]) => {
-            acc[name] = typeof uniformData === 'number' ? uniformData : uniformData.value;
+            if (typeof uniformData === 'number') {
+              acc[name] = uniformData;
+            } else {
+              // Cast to any to avoid TypeScript errors with complex types
+              const ud = uniformData as any;
+              acc[name] = ud.value;
+            }
             return acc;
-          }, {} as Record<string, number>);
+          }, {} as Record<string, number | [number, number] | [number, number, number] | [number, number, number, number]>);
           
           setTimeout(() => {
             setUniformValues(justValues);
@@ -237,13 +279,14 @@ export default function Editor() {
         return;
       }
 
-      // Create uniform data with ranges
+      // Create uniform data with ranges and type information
       const uniformData = controls.reduce((acc, control) => {
         acc[control.name] = {
           value: control.value,
           min: control.min,
           max: control.max,
-          step: control.step
+          step: control.step,
+          type: control.type // Save the type information
         };
         return acc;
       }, {} as Record<string, any>);
@@ -286,13 +329,14 @@ export default function Editor() {
         return;
       }
 
-      // Create uniform data with ranges
+      // Create uniform data with ranges and type information
       const uniformData = controls.reduce((acc, control) => {
         acc[control.name] = {
           value: control.value,
           min: control.min,
           max: control.max,
-          step: control.step
+          step: control.step,
+          type: control.type // Save the type information
         };
         return acc;
       }, {} as Record<string, any>);
@@ -377,11 +421,11 @@ export default function Editor() {
     setError(null);
   }, []);
 
-  const handleControlsChange = useCallback((newControls: any[]) => {
+  const handleControlsChange = useCallback((newControls: ShaderControl[]) => {
     setControls(newControls);
   }, []);
 
-  const handleUniformValueChange = useCallback((name: string, value: number) => {
+  const handleUniformValueChange = useCallback((name: string, value: number | [number, number] | [number, number, number] | [number, number, number, number]) => {
     setUniformValues(prev => ({
       ...prev,
       [name]: value
@@ -614,9 +658,9 @@ export default function Editor() {
           </div>
           
           {/* Code Editor */}
-          <div className={`border-b border-gray-700 flex flex-col transition-all duration-300 ease-in-out ${
-            panelStates.editor ? (panelStates.assistant ? 'flex-1' : 'flex-1') : 'flex-none'
-          }`}  style={{"max-height": "30%"}}>
+          <div className={`border-b border-gray-700 flex flex-col min-h-0 transition-all duration-300 ease-in-out ${
+            panelStates.editor ? 'flex-1' : 'flex-none'
+          }`}>
             <div className="bg-gray-800 px-4 py-2 border-b border-gray-700 flex items-center justify-between cursor-pointer" onClick={() => togglePanel('editor')}>
               <h2 className="text-white text-sm font-medium">Fragment Shader</h2>
               <button className="text-gray-400 hover:text-white transition-colors">
@@ -636,10 +680,8 @@ export default function Editor() {
           </div>
 
           {/* AI Assistant */}
-          <div className={`flex flex-col bg-gray-900 transition-all duration-300 ease-in-out ${
-            panelStates.assistant ? 'flex-1' : 'flex-none'
-          }`}>
-            <div className="bg-gray-800 px-4 py-2 border-b border-gray-700 flex items-center justify-between cursor-pointer" onClick={() => togglePanel('assistant')}>
+          <div className={`flex flex-col bg-gray-900 transition-all duration-300 ease-in-out flex-none`}>
+            <div className="bg-gray-800 px-4 py-2 border-t border-b border-gray-700 flex items-center justify-between cursor-pointer" onClick={() => togglePanel('assistant')}>
               <h2 className="text-white text-sm font-medium">AI Assistant</h2>
               <div className="flex items-center space-x-2">
                 {chatMessages.length > 1 && (
@@ -653,9 +695,10 @@ export default function Editor() {
               </div>
             </div>
             
-            <div className={`flex flex-col transition-all duration-300 ease-in-out overflow-hidden ${
-              panelStates.assistant ? 'flex-1 opacity-100' : 'h-0 opacity-0'
+            <div className={`transition-all duration-300 ease-in-out overflow-hidden ${
+              panelStates.assistant ? 'max-h-96 opacity-100' : 'max-h-0 opacity-0'
             }`}>
+              <div className="flex flex-col max-h-96">
               {/* Messages */}
               <div 
                 ref={chatMessagesRef}
@@ -717,6 +760,7 @@ export default function Editor() {
                     Sign in to chat with Claude AI about shader creation
                   </div>
                 )}
+              </div>
               </div>
             </div>
           </div>

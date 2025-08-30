@@ -4,7 +4,7 @@ interface WebGLCanvasProps {
   fragmentShader: string;
   isPlaying: boolean;
   renderScale?: number;
-  uniformValues?: Record<string, number>;
+  uniformValues?: Record<string, number | [number, number] | [number, number, number] | [number, number, number, number]>;
   onError: (error: string | null) => void;
 }
 
@@ -17,6 +17,7 @@ export default function WebGLCanvas({ fragmentShader, isPlaying, renderScale = 1
   const vaoRef = useRef<WebGLVertexArrayObject | null>(null);
   const mouseRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const renderRef = useRef<((time: number) => void) | null>(null);
+  const uniformTypeCacheRef = useRef<Map<string, string>>(new Map());
 
   const vertexShaderSource = useMemo(() => `#version 300 es
     in vec4 a_position;
@@ -263,7 +264,36 @@ out vec4 fragColor;
       Object.entries(uniformValues).forEach(([name, value]) => {
         const location = gl.getUniformLocation(program, name);
         if (location !== null) {
-          gl.uniform1f(location, value);
+          // Handle different vector types
+          if (Array.isArray(value)) {
+            switch (value.length) {
+              case 2:
+                gl.uniform2f(location, value[0], value[1]);
+                break;
+              case 3:
+                gl.uniform3f(location, value[0], value[1], value[2]);
+                break;
+              case 4:
+                gl.uniform4f(location, value[0], value[1], value[2], value[3]);
+                break;
+              default:
+                // Fallback to float for any other array length
+                gl.uniform1f(location, value[0]);
+            }
+          } else {
+            // For int uniforms, use uniform1i, otherwise use uniform1f
+            const isIntUniform = name.startsWith('i_') || 
+                                fragmentShader.includes(`uniform int ${name}`) || 
+                                uniformTypeCacheRef.current.get(name) === 'int';
+                                
+            if (isIntUniform) {
+              // Store the type in the cache
+              uniformTypeCacheRef.current.set(name, 'int');
+              gl.uniform1i(location, Math.round(value as number));
+            } else {
+              gl.uniform1f(location, value as number);
+            }
+          }
         }
       });
     }
@@ -275,7 +305,7 @@ out vec4 fragColor;
     if (isPlaying) {
       animationFrameRef.current = requestAnimationFrame((time) => renderRef.current?.(time));
     }
-  }, [isPlaying, renderScale, uniformValues]);
+  }, [isPlaying, renderScale, uniformValues, fragmentShader]);
 
   // Update renderRef with the latest renderLogic
   useEffect(() => {
@@ -284,7 +314,7 @@ out vec4 fragColor;
 
   // Initialize WebGL on mount
   useEffect(() => {
-    const gl = initWebGL();
+    initWebGL();
   }, [initWebGL]);
 
   // Recompile shader when it changes

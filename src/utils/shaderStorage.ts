@@ -10,7 +10,16 @@ export interface UserShader {
   userEmail?: string;
   userDisplayName?: string;
   isUserCreated?: boolean;
-  uniformValues?: Record<string, number>;
+  uniformValues?: Record<string, 
+    | number 
+    | { 
+        value: number | [number, number] | [number, number, number] | [number, number, number, number]; 
+        min: number; 
+        max: number; 
+        step: number;
+        type?: 'float' | 'int' | 'vec2' | 'vec3' | 'vec4';
+      }
+  >;
 }
 
 export async function saveShaderToSupabase(shader: Omit<UserShader, 'id' | 'createdAt' | 'userId' | 'isUserCreated'>): Promise<UserShader | null> {

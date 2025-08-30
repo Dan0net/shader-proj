@@ -4,7 +4,12 @@ interface ShaderPreviewProps {
   fragmentShader: string;
   isHovered: boolean;
   className?: string;
- uniformValues?: Record<string, any>;
+  uniformValues?: Record<string, number | [number, number] | [number, number, number] | [number, number, number, number] | { 
+    value: number | [number, number] | [number, number, number] | [number, number, number, number]; 
+    min?: number; 
+    max?: number; 
+    step?: number 
+  }>;
 }
 
 export default function ShaderPreview({ fragmentShader, isHovered, className = '', uniformValues }: ShaderPreviewProps) {
@@ -259,9 +264,47 @@ out vec4 fragColor;
       Object.entries(uniformValues).forEach(([name, uniformData]) => {
         const location = gl.getUniformLocation(program, name);
         if (location !== null) {
-          // Handle both old format (just numbers) and new format (objects with ranges)
-          const value = typeof uniformData === 'number' ? uniformData : uniformData.value;
-          gl.uniform1f(location, value);
+          // Handle different uniform types (float, vec2, vec3, vec4)
+          if (Array.isArray(uniformData)) {
+            // Handle vector types based on array length
+            switch (uniformData.length) {
+              case 2:
+                gl.uniform2f(location, uniformData[0], uniformData[1]);
+                break;
+              case 3:
+                gl.uniform3f(location, uniformData[0], uniformData[1], uniformData[2]);
+                break;
+              case 4:
+                gl.uniform4f(location, uniformData[0], uniformData[1], uniformData[2], uniformData[3]);
+                break;
+              default:
+                gl.uniform1f(location, uniformData[0]);
+            }
+          } else if (typeof uniformData === 'object' && uniformData !== null) {
+            // This is the old format with objects
+            const value = uniformData.value;
+            if (Array.isArray(value)) {
+              // Handle vector types based on array length
+              switch (value.length) {
+                case 2:
+                  gl.uniform2f(location, value[0], value[1]);
+                  break;
+                case 3:
+                  gl.uniform3f(location, value[0], value[1], value[2]);
+                  break;
+                case 4:
+                  gl.uniform4f(location, value[0], value[1], value[2], value[3]);
+                  break;
+                default:
+                  gl.uniform1f(location, value[0]);
+              }
+            } else {
+              gl.uniform1f(location, value);
+            }
+          } else {
+            // This is a simple float
+            gl.uniform1f(location, uniformData as number);
+          }
         }
       });
     }

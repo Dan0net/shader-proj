@@ -4,7 +4,7 @@ interface CodeEditorProps {
   value: string;
   onChange: (value: string) => void;
   error: string | null;
-  uniformValues?: Record<string, number>;
+  uniformValues?: Record<string, number | [number, number] | [number, number, number] | [number, number, number, number]>;
 }
 
 export default function CodeEditor({ value, onChange, error, uniformValues }: CodeEditorProps) {
